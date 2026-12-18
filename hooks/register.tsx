@@ -38,7 +38,7 @@ const uiAtom = atom({ plugin: 'task-tracker', key: 'ui' } as const, initialUi(),
 })
 
 const GUIDE = [
-  'Task tracker (local, shown in the "Görevler" pane). Use the task_* tools of the task-tracker server:',
+  'Task tracker (local, shown in the "Tasks" pane). Use the task_* tools of the task-tracker server:',
   '- After you write a plan, record it with task_create: one top-level task (epic) with `subtasks`. Only two levels exist (epic → subtask).',
   '- Keep the tracker true as you work: set a task to in_progress when you start it, completed when it is done, blocked (with a `note` saying why) when you are stuck.',
   '- Put issue and PR URLs you actually have (from `gh` output or the user) into links; never guess a URL.',
@@ -133,8 +133,8 @@ export const register: Register = on => {
 
   on('session.start', async ($, e, next) => {
     await $.command.register({
-      name: 'gorevler',
-      description: 'Görev panelini aç (epic ve alt görevler)',
+      name: 'board',
+      description: 'Open the task pane (epics and subtasks)',
     })
 
     await $.tool.register({
@@ -208,19 +208,19 @@ export const register: Register = on => {
 
     try {
       const loaded = await sync($)
-      if (loaded.tasks.length > 0) void $.ui.open({ id: PANE, title: 'Görevler' })
+      if (loaded.tasks.length > 0) void $.ui.open({ id: PANE, title: 'Tasks' })
     } catch (err) {
       $.ui.status(`task-tracker: ${String((err as Error).message)}`)
     }
     return next(e)
   })
 
-  on('command.run', { command: 'gorevler' }, async $ => {
+  on('command.run', { command: 'board' }, async $ => {
     const loaded = await sync($).catch(() => emptyData())
-    await $.ui.open({ id: PANE, title: 'Görevler' })
+    await $.ui.open({ id: PANE, title: 'Tasks' })
     const c = counts(loaded)
     return {
-      text: `Görevler: ${loaded.tasks.length} (işlemde ${c.in_progress}, engelli ${c.blocked}, tamamlandı ${c.completed})`,
+      text: `Tasks: ${loaded.tasks.length} (in progress ${c.in_progress}, blocked ${c.blocked}, completed ${c.completed})`,
     }
   })
 
@@ -252,7 +252,7 @@ export const register: Register = on => {
       ),
     )
     if (out.error !== undefined) return { deny: out.error }
-    void $.ui.open({ id: PANE, title: 'Görevler' })
+    void $.ui.open({ id: PANE, title: 'Tasks' })
     return done(
       `created ${out.created.length}: ${out.created.map(t => `${t.id} ${t.title}`).join('; ')}`,
     )
@@ -411,12 +411,12 @@ export const register: Register = on => {
               {t.id} · {t.title}
             </Text>
             <Button key="close" plain onPress={() => patchUi({ selected: '' })}>
-              Kapat
+              Close
             </Button>
           </Box>
           <Select
             key="status"
-            label="Durum"
+            label="Status"
             value={t.status}
             options={STATUSES.map(v => ({ value: v, label: STATUS_TEXT[v] }))}
             onSelect={v => {
@@ -425,7 +425,7 @@ export const register: Register = on => {
           />
           {p.total > 0 && (
             <Progress
-              label="İlerleme"
+              label="Progress"
               value={p.done}
               max={p.total}
               valueText={`${p.done}/${p.total}`}
@@ -446,7 +446,7 @@ export const register: Register = on => {
             </Box>
           )}
           <Text>{t.description === '' ? '—' : t.description}</Text>
-          {t.note !== '' && <Text color="warning">Not: {t.note}</Text>}
+          {t.note !== '' && <Text color="warning">Note: {t.note}</Text>}
           {t.links.map(l => (
             <Box key={`ln:${l.url}`} flexDirection="row" gap={1}>
               <Text dimColor>{l.kind}</Text>
@@ -456,7 +456,7 @@ export const register: Register = on => {
           <Box flexDirection="column">
             {t.history.slice(-6).map(h => (
               <Text dimColor>
-                {h.at.slice(5, 16).replace('T', ' ')} · {h.by === 'ai' ? 'AI' : 'sen'} · {h.text}
+                {h.at.slice(5, 16).replace('T', ' ')} · {h.by === 'ai' ? 'AI' : 'you'} · {h.text}
               </Text>
             ))}
           </Box>
@@ -467,17 +467,17 @@ export const register: Register = on => {
     return (
       <Box flexDirection="column" gap={1}>
         <Box flexDirection="row" flexWrap="wrap" alignItems="center" gap={1}>
-          <Text weight="bold">Görevler</Text>
+          <Text weight="bold">Tasks</Text>
           {STATUSES.filter(v => c[v] > 0).map(v =>
             chip(`${STATUS_TEXT[v]} ${c[v]}`, STATUS_COLOR[v]),
           )}
           <Button key="refresh" plain onPress={() => void sync($)}>
-            Yenile
+            Refresh
           </Button>
         </Box>
         <Input
           key="q"
-          placeholder="Ara: başlık, açıklama, etiket, bağlantı…"
+          placeholder="Search title, description, label, link…"
           value={s.query}
           onInput={v => patchUi({ query: v })}
           onSubmit={() => undefined}
@@ -485,20 +485,20 @@ export const register: Register = on => {
         <Box flexDirection="row" flexWrap="wrap" gap={2}>
           <Select
             key="f-status"
-            label="Durum"
+            label="Status"
             value={s.status}
             options={[
-              { value: 'all', label: 'Hepsi' },
+              { value: 'all', label: 'All' },
               ...STATUSES.map(v => ({ value: v, label: STATUS_TEXT[v] })),
             ]}
             onSelect={v => patchUi({ status: v })}
           />
           <Select
             key="f-label"
-            label="Etiket"
+            label="Label"
             value={s.label}
             options={[
-              { value: 'all', label: 'Hepsi' },
+              { value: 'all', label: 'All' },
               ...d.labels.map(l => ({ value: l.name, label: l.name })),
             ]}
             onSelect={v => patchUi({ label: v })}
@@ -509,7 +509,7 @@ export const register: Register = on => {
               plain
               onPress={() => patchUi({ query: '', status: 'all', label: 'all' })}
             >
-              Filtreyi temizle
+              Clear filters
             </Button>
           )}
         </Box>
@@ -517,8 +517,8 @@ export const register: Register = on => {
           {rows.length === 0 && (
             <Text dimColor>
               {d.tasks.length === 0
-                ? 'Henüz görev yok. AI plan çıkardığında burada görünür.'
-                : 'Eşleşen görev yok.'}
+                ? 'No tasks yet. They appear here when the AI records a plan.'
+                : 'No matching tasks.'}
             </Text>
           )}
           {rows.map(r => {

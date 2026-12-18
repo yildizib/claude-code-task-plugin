@@ -17,11 +17,11 @@ export const STATUSES: readonly Status[] = [
 ]
 
 export const STATUS_TEXT: Record<Status, string> = {
-  created: 'Oluşturuldu',
-  in_progress: 'İşlemde',
-  blocked: 'Engelli',
-  completed: 'Tamamlandı',
-  cancelled: 'İptal',
+  created: 'Created',
+  in_progress: 'In progress',
+  blocked: 'Blocked',
+  completed: 'Completed',
+  cancelled: 'Cancelled',
 }
 
 export const STATUS_COLOR: Record<Status, string> = {
@@ -213,7 +213,7 @@ function makeTask(
     labels: resolved.names,
     links: cleanLinks(input.links),
     note: '',
-    history: [{ at, by, text: 'oluşturuldu' }],
+    history: [{ at, by, text: 'created' }],
     createdAt: at,
     updatedAt: at,
   }
@@ -285,16 +285,16 @@ export function updateTask(
   const task: Task = { ...old }
 
   if (patch.title !== undefined && patch.title.trim() !== '') {
-    if (patch.title.trim() !== task.title) changes.push('başlık güncellendi')
+    if (patch.title.trim() !== task.title) changes.push('title updated')
     task.title = patch.title.trim()
   }
   if (patch.description !== undefined && patch.description !== task.description) {
     task.description = patch.description
-    changes.push('açıklama güncellendi')
+    changes.push('description updated')
   }
   if (patch.note !== undefined && patch.note !== task.note) {
     task.note = patch.note
-    changes.push(patch.note === '' ? 'not temizlendi' : `not: ${patch.note}`)
+    changes.push(patch.note === '' ? 'note cleared' : `note: ${patch.note}`)
   }
   if (patch.status !== undefined && patch.status !== task.status) {
     changes.push(
@@ -306,14 +306,14 @@ export function updateTask(
     const resolved = resolveLabels(next, patch.labels)
     next = resolved.data
     if (resolved.names.join('\u0000') !== task.labels.join('\u0000')) {
-      changes.push(`etiketler: ${resolved.names.join(', ') || '—'}`)
+      changes.push(`labels: ${resolved.names.join(', ') || '—'}`)
     }
     task.labels = resolved.names
   }
   if (patch.addLinks !== undefined) {
     const merged = cleanLinks([...task.links, ...asArray(patch.addLinks)])
     if (merged.length > task.links.length) {
-      changes.push(`bağlantı eklendi (${merged.length - task.links.length})`)
+      changes.push(`link added (${merged.length - task.links.length})`)
     }
     task.links = merged
   }

@@ -1,11 +1,11 @@
 ---
 name: task-tracking
-description: Use when a plan has been agreed or you are about to start, finish or get stuck on planned work, so the "Görevler" task pane stays true. Covers turning a plan into an epic with subtasks, status updates, labels and attaching issue/PR links.
+description: Use when a plan has been agreed or you are about to start, finish or get stuck on planned work, so the "Tasks" task pane stays true. Covers turning a plan into an epic with subtasks, status updates, labels and attaching issue/PR links.
 ---
 
 # Task tracking
 
-The task-tracker plugin keeps a local task list (`.claude/tasks.json`) that the person watches live in the "Görevler" pane. You keep it true with the `task_*` tools (`mcp__task-tracker__task_create`, `task_update`, `task_list`, `task_label`). Nothing here talks to GitHub: links are plain data you attach.
+The task-tracker plugin keeps a local task list (`.claude/tasks.json`) that the person watches live in the "Tasks" pane. You keep it true with the `task_*` tools (`mcp__task-tracker__task_create`, `task_update`, `task_list`, `task_label`). Nothing here talks to GitHub: links are plain data you attach.
 
 ## Shape
 
