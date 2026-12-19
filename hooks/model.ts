@@ -24,14 +24,6 @@ export const STATUS_TEXT: Record<Status, string> = {
   cancelled: 'Cancelled',
 }
 
-export const STATUS_COLOR: Record<Status, string> = {
-  created: '#6b7280',
-  in_progress: '#3b82f6',
-  blocked: '#e5534b',
-  completed: '#3fa66b',
-  cancelled: '#9ca3af',
-}
-
 export const PALETTE: Record<string, string> = {
   red: '#e5534b',
   orange: '#e08a1e',
@@ -55,7 +47,8 @@ export const initialUi = (): UiState => ({
   status: 'all',
   label: 'all',
   selected: '',
-  collapsed: [],
+  open: '',
+  pages: {},
 })
 
 const now = () => new Date().toISOString()
@@ -69,6 +62,16 @@ const isLinkKind = (value: unknown): value is LinkKind =>
 const str = (value: unknown, fallback = ''): string =>
   typeof value === 'string' ? value : fallback
 
+/** When a task stored without the time reached a status, as its history tells. */
+function reachedAt(task: Task, status: Status): string | undefined {
+  const moves = task.history.filter(x => x.text.includes(' → '))
+  const reached = moves.filter(x => x.text.endsWith(`→ ${STATUS_TEXT[status]}`))
+  // The first start counts, and the last completion.
+  const found = status === 'completed' ? reached.at(-1) : reached[0]
+  if (found) return found.at
+  return task.status === status && moves.length === 0 ? task.createdAt : undefined
+}
+
 /** Coerces whatever a file held into Data, dropping what cannot be a task. */
 export function normalise(raw: unknown): Data {
   if (typeof raw !== 'object' || raw === null) return emptyData()
@@ -81,7 +84,7 @@ export function normalise(raw: unknown): Data {
     const title = str(t.title)
     if (id === '' || title === '') continue
     const at = str(t.createdAt, now())
-    tasks.push({
+    const task: Task = {
       id,
       title,
       description: str(t.description),
@@ -108,7 +111,12 @@ export function normalise(raw: unknown): Data {
         : [],
       createdAt: at,
       updatedAt: str(t.updatedAt, at),
-    })
+    }
+    const startedAt = str(t.startedAt) || reachedAt(task, 'in_progress')
+    const completedAt = str(t.completedAt) || reachedAt(task, 'completed')
+    if (startedAt) task.startedAt = startedAt
+    if (completedAt && task.status === 'completed') task.completedAt = completedAt
+    tasks.push(task)
   }
   const labels = (Array.isArray(source.labels) ? source.labels : []).flatMap(
     l => {
@@ -216,6 +224,8 @@ function makeTask(
     history: [{ at, by, text: 'created' }],
     createdAt: at,
     updatedAt: at,
+    ...(input.status === 'in_progress' ? { startedAt: at } : {}),
+    ...(input.status === 'completed' ? { completedAt: at } : {}),
   }
   return {
     data: {
@@ -323,6 +333,11 @@ export function updateTask(
   }
   const at = now()
   task.updatedAt = at
+  if (task.status !== old.status) {
+    if (task.status === 'in_progress') task.startedAt ??= at
+    if (task.status === 'completed') task.completedAt = at
+    else delete task.completedAt
+  }
   task.history = [
     ...task.history,
     ...changes.map(text => ({ at, by, text })),
@@ -407,21 +422,61 @@ export function isFiltering(ui: UiState): boolean {
   return ui.query.trim() !== '' || ui.status !== 'all' || ui.label !== 'all'
 }
 
-/** Top-level tasks with the subtasks to show under each, after search and filters. */
-export function visibleRows(data: Data, ui: UiState): Row[] {
+/** Completed tasks are out of sight unless the filter asks for them. */
+const isHidden = (t: Task, ui: UiState): boolean =>
+  t.status === 'completed' && ui.status !== 'completed'
+
+const MOVES = new Set(
+  STATUSES.flatMap(a => STATUSES.map(b => `${STATUS_TEXT[a]} → ${STATUS_TEXT[b]}`)),
+)
+
+/** When the status last changed; undefined for a task that never moved. */
+export const changedAt = (t: Task): string | undefined =>
+  t.history.filter(x => MOVES.has(x.text)).at(-1)?.at
+
+/** The tasks whose status changed last, newest first. */
+export function recentTasks(data: Data, ui: UiState, most = 10): Task[] {
+  return data.tasks
+    .flatMap(task => {
+      const at = changedAt(task)
+      return at === undefined || isHidden(task, ui) ? [] : [{ task, at }]
+    })
+    .sort((a, b) => b.at.localeCompare(a.at))
+    .slice(0, most)
+    .map(x => x.task)
+}
+
+const isShown = (t: Task, ui: UiState): boolean => {
   const q = ui.query.trim().toLowerCase()
-  const filtering = isFiltering(ui)
-  const ok = (t: Task) =>
+  return (
+    !isHidden(t, ui) &&
     (ui.status === 'all' || t.status === ui.status) &&
     (ui.label === 'all' || t.labels.includes(ui.label)) &&
     (q === '' || matches(t, q))
+  )
+}
+
+/**
+ * Every epic and subtask the search and filters let through, in one list; the
+ * completed ones with the latest first.
+ */
+export function foundTasks(data: Data, ui: UiState): Task[] {
+  const found = data.tasks.filter(t => isShown(t, ui))
+  return ui.status === 'completed'
+    ? found.sort((a, b) => (b.completedAt ?? '').localeCompare(a.completedAt ?? ''))
+    : found
+}
+
+/** Top-level tasks with the subtasks to show under each, after search and filters. */
+export function visibleRows(data: Data, ui: UiState): Row[] {
+  const ok = (t: Task) => isShown(t, ui)
   const known = new Set(data.tasks.map(t => t.id))
   const rows: Row[] = []
   for (const top of data.tasks) {
     if (top.parentId !== undefined && known.has(top.parentId)) continue
     const kids = childrenOf(data, top.id)
-    const shown = filtering ? kids.filter(ok) : kids
-    if (!filtering || ok(top) || shown.length > 0) {
+    const shown = kids.filter(ok)
+    if (ok(top) || shown.length > 0) {
       rows.push({ task: top, children: shown, hasChildren: kids.length > 0 })
     }
   }
@@ -463,6 +518,9 @@ export function listText(data: Data, f: ListFilter): string {
     const lines = [describeTask(t)]
     if (t.description !== '') lines.push(`description: ${t.description}`)
     if (t.note !== '') lines.push(`note: ${t.note}`)
+    lines.push(`created_at: ${t.createdAt}`, `updated_at: ${t.updatedAt}`)
+    if (t.startedAt) lines.push(`started_at: ${t.startedAt}`)
+    if (t.completedAt) lines.push(`completed_at: ${t.completedAt}`)
     for (const l of t.links) lines.push(`link [${l.kind}]: ${l.url}${l.title ? ` (${l.title})` : ''}`)
     for (const k of childrenOf(data, t.id)) lines.push(`  - ${describeTask(k)}`)
     return lines.join('\n')

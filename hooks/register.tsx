@@ -1,30 +1,39 @@
 import { atom, read, update } from 'claude-code'
 import type { Hook, Register } from 'claude-code'
 
-import type { Actor, Data, Status, Task, UiState } from '../types'
+import type { Data, Status, Task, UiState } from '../types'
 import {
   STATUSES,
-  STATUS_COLOR,
   STATUS_TEXT,
+  changedAt,
   colorOf,
   counts,
   createTasks,
   emptyData,
+  foundTasks,
   initialUi,
   isFiltering,
   isStatus,
   listText,
   normalise,
   progress,
+  recentTasks,
   setLabelColor,
   updateTask,
   visibleRows,
 } from './model'
 import type { NewTask, Outcome, Patch } from './model'
+import { STAGE, chevron, mark, mix, pill, short, stamp, took } from './look'
 
 const PLUGIN = 'task-tracker'
 const PANE = 'tasks'
 const FILE = '.claude/tasks.json'
+const RECENT = 'recent'
+const OTHER = 'other'
+/** Most rows of Recent on the front page. */
+const RECENT_MOST = 10
+/** Body rows one line of a list takes, its divider and padding included. */
+const LINE = 1.6
 
 type D = Parameters<Hook<'session.start'>>[0]
 
@@ -34,7 +43,7 @@ const dataAtom = atom({ plugin: 'task-tracker', key: 'data' } as const, emptyDat
   shape: 'data-1',
 })
 const uiAtom = atom({ plugin: 'task-tracker', key: 'ui' } as const, initialUi(), {
-  shape: 'ui-1',
+  shape: 'ui-4',
 })
 
 const GUIDE = [
@@ -86,10 +95,14 @@ const TASK_PROPS = {
 
 // ---- persistence: .claude/tasks.json is the truth, the atom is its mirror
 
+// Each project has its own file, under its root: a shell `cd` moves the
+// working directory, never the root.
+const fileOf = async ($: D): Promise<string> => `${await $.session.root()}/${FILE}`
+
 async function load($: D): Promise<Data> {
   let raw: string
   try {
-    raw = await $.fs.read(FILE)
+    raw = await $.fs.read(await fileOf($))
   } catch (err) {
     const message = String((err as { message?: unknown })?.message ?? err)
     if (/ENOENT|no such file|not found/i.test(message)) return emptyData()
@@ -119,7 +132,7 @@ function mutate<T>(
     const current = await load($)
     const out = change(current)
     if (out.error !== undefined) return out
-    await $.fs.write(FILE, `${JSON.stringify(out.data, null, 2)}\n`)
+    await $.fs.write(await fileOf($), `${JSON.stringify(out.data, null, 2)}\n`)
     await update($, dataAtom, () => out.data)
     return out
   }
@@ -212,6 +225,12 @@ export const register: Register = on => {
     } catch (err) {
       $.ui.status(`task-tracker: ${String((err as Error).message)}`)
     }
+    return next(e)
+  })
+
+  // Picks up a move to another project, and what another session of this one wrote.
+  on('prompt.submit', async ($, e, next) => {
+    await sync($).catch(() => undefined)
     return next(e)
   })
 
@@ -327,172 +346,439 @@ export const register: Register = on => {
   // ---- the person's side: the pane
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Text, Button, Input, Select, Link, Progress } = $.ui.resolve(e)
+    const { Box, Text, Button, Input, Select, Link } = $.ui.resolve(e)
+    // Only the desktop app draws vectors inside a Button; elsewhere words do.
+    const Svg = e.surface === 'desktop' ? $.ui.resolve(e).Svg : undefined
     const d = await read($, dataAtom)
     const s = await read($, uiAtom)
+    const now = Date.now()
+    const project = (await $.session.root()).split(/[\\/]/).filter(Boolean).at(-1) ?? ''
+    const thin = e.surface === 'terminal' ? 1 : 0.2
+
+    // Columns join as the pane gets wider; the details always hold them all.
+    const room = e.props.bodyColumns
+    const has = {
+      updated: room >= 48,
+      labels: room >= 76,
+      completed: room >= 92,
+      created: room >= 106,
+    }
 
     const patchUi = (p: Partial<UiState>) =>
       void update($, uiAtom, v => ({ ...v, ...p }))
     const setStatus = (id: string, status: Status) =>
-      void mutate($, data => updateTask(data, id, { status }, 'user' as Actor))
-    const toggle = (id: string) =>
-      patchUi({
-        collapsed: s.collapsed.includes(id)
-          ? s.collapsed.filter(x => x !== id)
-          : [...s.collapsed, id],
-      })
+      void mutate($, data => updateTask(data, id, { status }, 'user'))
+    const goTo = (p: Partial<UiState>) => patchUi({ selected: '', pages: {}, ...p })
 
     const filtering = isFiltering(s)
     const rows = visibleRows(d, s)
+    const epics = rows.filter(r => r.hasChildren)
+    const singles = rows.filter(r => !r.hasChildren).map(r => r.task)
+    const recent = recentTasks(d, s, RECENT_MOST)
     const c = counts(d)
-    const selected = d.tasks.find(t => t.id === s.selected)
+    const live = d.tasks.length - c.cancelled
+    const overall = live === 0 ? 0 : Math.round((c.completed / live) * 100)
 
-    const chip = (label: string, color: string) => (
-      <Text backgroundColor={color} color="#ffffff">
-        {` ${label} `}
+    const badge = (label: string, fill: string, ink: string, ring = false) => {
+      const drawn = pill(label, fill, ink, { ring })
+      return Svg ? (
+        <Svg source={drawn.source} alt={label} width={drawn.width} height={drawn.height} />
+      ) : (
+        <Text backgroundColor={fill} color={ink} underline={ring}>
+          {` ${label} `}
+        </Text>
+      )
+    }
+    const stage = (status: Status) =>
+      badge(STATUS_TEXT[status], STAGE[status].fill, STAGE[status].ink)
+    const tag = (name: string) => {
+      const color = colorOf(d, name)
+      return badge(name, mix(color, '#ffffff', 0.76), mix(color, '#000000', 0.5))
+    }
+    const tags = (t: Task, most: number) => [
+      ...t.labels.slice(0, most).map(tag),
+      ...(t.labels.length > most ? [<Text dimColor>+{t.labels.length - most}</Text>] : []),
+    ]
+
+    const bar = (pct: number) => (
+      <Box backgroundColor="promptBorder" height={thin} width="100%">
+        <Box backgroundColor={STAGE.completed.dot} height={thin} width={`${pct}%`} />
+      </Box>
+    )
+    const rule = () =>
+      e.surface === 'terminal' ? null : (
+        <Box backgroundColor="promptBorder" height={0.05} width="100%" />
+      )
+
+    const cell = (width: number, content: JSX.Element | JSX.Element[]) => (
+      <Box width={width} flexShrink={0} flexDirection="row" alignItems="center" gap={0.5}>
+        {content}
+      </Box>
+    )
+    const when = (iso: string | undefined) => (
+      <Text dimColor size="footnote" tabular>
+        {short(iso, now)}
+      </Text>
+    )
+    const heading = (label: string) => (
+      <Text dimColor size="caption" weight="semibold">
+        {label}
       </Text>
     )
 
-    const line = (t: Task, indent: boolean, kids: number, expanded: boolean) => {
-      const p = progress(d, t.id)
-      const muted = t.status === 'completed' || t.status === 'cancelled'
-      return (
-        <Box
-          key={`row:${t.id}`}
-          flexDirection="row"
-          flexWrap="wrap"
-          alignItems="center"
-          gap={1}
-          paddingLeft={indent ? 4 : 0}
-        >
-          {kids > 0 ? (
-            <Button key={`tg:${t.id}`} plain onPress={() => toggle(t.id)}>
-              {expanded ? '▾' : '▸'}
-            </Button>
-          ) : (
-            <Text dimColor>{indent ? '└' : '•'}</Text>
-          )}
-          <Button key={`op:${t.id}`} plain onPress={() => patchUi({ selected: t.id === s.selected ? '' : t.id })}>
-            <Text dimColor>{t.id}</Text>
-            {' '}
-            <Text
-              weight={t.id === s.selected ? 'bold' : 'regular'}
-              dimColor={muted}
-              strikethrough={t.status === 'cancelled'}
-            >
-              {t.title}
-            </Text>
-          </Button>
-          {chip(STATUS_TEXT[t.status], STATUS_COLOR[t.status])}
-          {t.labels.map(n => chip(n, colorOf(d, n)))}
-          {p.total > 0 && (
-            <Text dimColor>
-              {p.done}/{p.total}
-            </Text>
-          )}
-        </Box>
+    const columns = (
+      stageCell: JSX.Element,
+      labelCell: JSX.Element | JSX.Element[],
+      time: (key: 'createdAt' | 'updatedAt' | 'completedAt') => JSX.Element,
+    ) => [
+      cell(13, stageCell),
+      ...(has.labels ? [cell(24, labelCell)] : []),
+      ...(has.created ? [cell(11, time('createdAt'))] : []),
+      ...(has.updated ? [cell(11, time('updatedAt'))] : []),
+      ...(has.completed ? [cell(11, time('completedAt'))] : []),
+    ]
+    const HEADINGS = { createdAt: 'CREATED', updatedAt: 'UPDATED', completedAt: 'COMPLETED' }
+    const headings = (group: string) =>
+      columns(heading('STAGE'), heading('LABELS'), key =>
+        heading(group === RECENT && key === 'updatedAt' ? 'CHANGED' : HEADINGS[key]),
       )
-    }
 
     const detail = (t: Task) => {
-      const p = progress(d, t.id)
       const parent = d.tasks.find(x => x.id === t.parentId)
+      const duration = took(t.startedAt, t.completedAt)
+      const fact = (label: string, value: string) => (
+        <Box flexDirection="column" width={22}>
+          {heading(label)}
+          <Text size="footnote" tabular>
+            {value}
+          </Text>
+        </Box>
+      )
       return (
         <Box
-          key="detail"
+          key={`detail:${t.id}`}
           flexDirection="column"
-          gap={1}
+          gap="md"
           borderStyle="round"
-          borderColor="promptBorder"
-          padding={1}
+          borderColor={STAGE[t.status].dot}
+          padding="md"
         >
+          <Text weight="bold" size="heading">
+            {t.title}
+          </Text>
           <Box flexDirection="row" justifyContent="space-between" alignItems="center">
-            <Text weight="bold" size="heading">
-              {t.id} · {t.title}
-            </Text>
-            <Button key="close" plain onPress={() => patchUi({ selected: '' })}>
-              Close
-            </Button>
-          </Box>
-          <Select
-            key="status"
-            label="Status"
-            value={t.status}
-            options={STATUSES.map(v => ({ value: v, label: STATUS_TEXT[v] }))}
-            onSelect={v => {
-              if (isStatus(v)) setStatus(t.id, v)
-            }}
-          />
-          {p.total > 0 && (
-            <Progress
-              label="Progress"
-              value={p.done}
-              max={p.total}
-              valueText={`${p.done}/${p.total}`}
-              color={STATUS_COLOR.completed}
+            <Select
+              key={`status:${t.id}`}
+              label="Stage"
+              value={t.status}
+              options={STATUSES.map(v => ({ value: v, label: STATUS_TEXT[v] }))}
+              onSelect={v => {
+                if (isStatus(v)) setStatus(t.id, v)
+              }}
             />
-          )}
-          {parent && (
-            <Box flexDirection="row" gap={1} alignItems="center">
-              <Text dimColor>Epic:</Text>
-              <Button key="parent" plain onPress={() => patchUi({ selected: parent.id })}>
-                {parent.id} {parent.title}
+            <Text dimColor tabular>
+              {t.id}
+            </Text>
+          </Box>
+          {t.description !== '' && <Text>{t.description}</Text>}
+          {t.note !== '' && <Text color="warning">Note: {t.note}</Text>}
+          {parent !== undefined && (
+            <Box flexDirection="column">
+              {heading('EPIC')}
+              <Button key="parent" plain onPress={() => goTo({ open: parent.id })}>
+                {parent.title}
               </Button>
             </Box>
           )}
+          <Box flexDirection="row" flexWrap="wrap" gap="md">
+            {fact('CREATED', stamp(t.createdAt))}
+            {t.startedAt !== undefined && fact('STARTED', stamp(t.startedAt))}
+            {fact('UPDATED', stamp(t.updatedAt))}
+            {t.completedAt !== undefined && fact('COMPLETED', stamp(t.completedAt))}
+            {duration !== undefined && fact('TOOK', duration)}
+          </Box>
           {t.labels.length > 0 && (
-            <Box flexDirection="row" flexWrap="wrap" gap={1}>
-              {t.labels.map(n => chip(n, colorOf(d, n)))}
+            <Box flexDirection="row" flexWrap="wrap" gap="xs">
+              {t.labels.map(tag)}
             </Box>
           )}
-          <Text>{t.description === '' ? '—' : t.description}</Text>
-          {t.note !== '' && <Text color="warning">Note: {t.note}</Text>}
-          {t.links.map(l => (
-            <Box key={`ln:${l.url}`} flexDirection="row" gap={1}>
-              <Text dimColor>{l.kind}</Text>
-              <Link href={l.url} label={l.title ?? l.url} />
+          {t.links.length > 0 && (
+            <Box flexDirection="column" gap="xs">
+              {heading('LINKS')}
+              {t.links.map(l => (
+                <Box flexDirection="row" gap="sm">
+                  <Text dimColor>{l.kind === 'pr' ? 'PR' : l.kind}</Text>
+                  <Link href={l.url} label={l.title ?? l.url} />
+                </Box>
+              ))}
             </Box>
-          ))}
-          <Box flexDirection="column">
-            {t.history.slice(-6).map(h => (
-              <Text dimColor>
-                {h.at.slice(5, 16).replace('T', ' ')} · {h.by === 'ai' ? 'AI' : 'you'} · {h.text}
-              </Text>
-            ))}
+          )}
+          <Box flexDirection="column" gap="xs">
+            {heading('ACTIVITY')}
+            {t.history
+              .slice(-5)
+              .reverse()
+              .map(entry => (
+                <Text dimColor size="footnote">
+                  {stamp(entry.at)} · {entry.by === 'ai' ? 'AI' : 'You'} · {entry.text}
+                </Text>
+              ))}
           </Box>
         </Box>
       )
     }
 
-    return (
-      <Box flexDirection="column" gap={1}>
-        <Box flexDirection="row" flexWrap="wrap" alignItems="center" gap={1}>
-          <Text weight="bold">Tasks</Text>
-          {STATUSES.filter(v => c[v] > 0).map(v =>
-            chip(`${STATUS_TEXT[v]} ${c[v]}`, STATUS_COLOR[v]),
+    const line = (group: string, t: Task) => {
+      const place = `${group}:${t.id}`
+      const isOver = t.status === 'completed' || t.status === 'cancelled'
+      const reopen: Status = t.startedAt === undefined ? 'created' : 'in_progress'
+      const drawn = mark(t.status)
+      return (
+        <Box key={`row:${place}`} flexDirection="column">
+          {rule()}
+          <Box flexDirection="row" alignItems="center" gap="sm" paddingY={0.15}>
+            <Button
+              key={`mark:${place}`}
+              plain
+              label={t.status === 'completed' ? `Reopen ${t.id}` : `Complete ${t.id}`}
+              onPress={() => setStatus(t.id, t.status === 'completed' ? reopen : 'completed')}
+            >
+              {Svg ? (
+                <Svg
+                  source={drawn.source}
+                  alt={STATUS_TEXT[t.status]}
+                  width={drawn.width}
+                  height={drawn.height}
+                />
+              ) : (
+                <Text color={STAGE[t.status].dot}>{t.status === 'completed' ? '✓' : '○'}</Text>
+              )}
+            </Button>
+            <Box flexGrow={1} flexShrink={1} minWidth={0}>
+              <Button key={`open:${place}`} plain onPress={() => patchUi({ selected: t.id })}>
+                <Text
+                  dimColor={isOver}
+                  strikethrough={t.status === 'cancelled'}
+                >
+                  {t.title}
+                </Text>
+              </Button>
+            </Box>
+            {columns(stage(t.status), tags(t, 2), key =>
+              when(group === RECENT && key === 'updatedAt' ? changedAt(t) : t[key]),
+            )}
+          </Box>
+        </Box>
+      )
+    }
+
+    // The desktop pulls a scrolled pane back to where it was each time it is
+    // drawn again, and a scroll is one of those times. So nothing here needs to
+    // scroll: each list is cut to the rows the pane has and turned in pages.
+    const body = e.props.scroll.bodyRows > 0 ? e.props.scroll.bodyRows : 40
+    const fit = (free: number, least: number) => Math.max(least, Math.floor(free / LINE))
+
+    const paged = <T,>(group: string, list: T[], size: number) => {
+      const last = Math.max(0, Math.ceil(list.length / size) - 1)
+      const page = Math.min(s.pages[group] ?? 0, last)
+      const turn = (to: number) => patchUi({ pages: { ...s.pages, [group]: to } })
+      const from = page * size
+      return {
+        shown: list.slice(from, from + size),
+        pager:
+          last === 0 ? null : (
+            <Box flexDirection="row" alignItems="center" justifyContent="flex-end" gap="sm">
+              <Text dimColor size="footnote" tabular>
+                {from + 1}–{Math.min(from + size, list.length)} of {list.length}
+              </Text>
+              <Button
+                key={`prev:${group}`}
+                plain
+                dimColor={page === 0}
+                onPress={() => turn(Math.max(0, page - 1))}
+              >
+                Previous
+              </Button>
+              <Button
+                key={`next:${group}`}
+                plain
+                dimColor={page === last}
+                onPress={() => turn(Math.min(last, page + 1))}
+              >
+                Next
+              </Button>
+            </Box>
+          ),
+      }
+    }
+
+    const card = (
+      group: string,
+      title: string,
+      tail: JSX.Element | null,
+      lines: (JSX.Element | null)[],
+      pager: JSX.Element | null,
+    ) => (
+      <Box
+        key={`card:${group}`}
+        flexDirection="column"
+        borderStyle="round"
+        borderColor="promptBorder"
+        paddingX="md"
+        paddingY="xs"
+      >
+        <Box flexDirection="row" alignItems="center" gap="sm">
+          <Box flexGrow={1} flexShrink={1} minWidth={0}>
+            <Text weight="bold" size="heading" wrap="truncate-end">
+              {title}
+            </Text>
+          </Box>
+          {tail}
+        </Box>
+        {lines}
+        {pager}
+      </Box>
+    )
+    const taskCard = (group: string, title: string, list: Task[], size: number) => {
+      const { shown, pager } = paged(group, list, size)
+      return card(
+        group,
+        title,
+        shown.length === 0 ? null : (
+          <Box flexDirection="row" gap="sm">
+            {headings(group)}
+          </Box>
+        ),
+        shown.map(t => line(group, t)),
+        pager,
+      )
+    }
+
+    const entry = (id: string, title: string, done: number, total: number) => {
+      const pct = total === 0 ? 0 : Math.round((done / total) * 100)
+      return (
+        <Box key={`entry:${id}`} flexDirection="column">
+          {rule()}
+          <Box flexDirection="row" alignItems="center" gap="sm" paddingY={0.15}>
+            <Box flexGrow={1} flexShrink={1} minWidth={0}>
+              <Button key={`epic:${id}`} plain onPress={() => goTo({ open: id })}>
+                <Text weight="semibold">{title}</Text>
+              </Button>
+            </Box>
+            <Box width={12} flexShrink={0}>
+              {bar(pct)}
+            </Box>
+            <Box width={7} flexShrink={0} justifyContent="flex-end">
+              <Text dimColor size="footnote" tabular>
+                {done}/{total}
+              </Text>
+            </Box>
+            {Svg ? (
+              <Svg source={chevron.source} alt="" width={chevron.width} height={chevron.height} />
+            ) : (
+              <Text dimColor>›</Text>
+            )}
+          </Box>
+        </Box>
+      )
+    }
+
+    const summary = (
+      <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm">
+        <Box flexDirection="column" flexShrink={1} minWidth={0}>
+          <Text weight="bold" size="title">
+            Tasks
+          </Text>
+          <Text dimColor size="footnote" tabular wrap="truncate-end">
+            {project} · {c.completed} of {live} done · {overall}%
+          </Text>
+        </Box>
+        <Box flexDirection="row" flexShrink={0} gap="sm">
+          {(c.completed > 0 || s.status === 'completed') && (
+            <Button
+              key="completed"
+              plain
+              onPress={() => goTo({ status: s.status === 'completed' ? 'all' : 'completed' })}
+            >
+              {s.status === 'completed' ? 'Show open tasks' : `Show completed (${c.completed})`}
+            </Button>
           )}
           <Button key="refresh" plain onPress={() => void sync($)}>
             Refresh
           </Button>
         </Box>
+      </Box>
+    )
+    const back = (label: string, to: Partial<UiState>) => (
+      <Box flexDirection="row">
+        <Button key="back" onPress={() => patchUi(to)}>
+          {`‹ ${label}`}
+        </Button>
+      </Box>
+    )
+
+    // One task fills the pane.
+    const chosen = d.tasks.find(t => t.id === s.selected)
+    const opened = d.tasks.find(t => t.id === s.open)
+    if (chosen) {
+      const from = filtering ? 'Results' : (opened?.title ?? (s.open === OTHER ? 'Other tasks' : 'Tasks'))
+      return (
+        <Box flexDirection="column" gap="sm">
+          {back(from, { selected: '' })}
+          {detail(chosen)}
+        </Box>
+      )
+    }
+
+    // One epic, or the tasks outside any, fills the pane.
+    if (!filtering && (opened !== undefined || s.open === OTHER)) {
+      const list = opened
+        ? (rows.find(r => r.task.id === opened.id)?.children ?? [])
+        : singles
+      const p = opened ? progress(d, opened.id) : undefined
+      return (
+        <Box flexDirection="column" gap="sm">
+          {summary}
+          <Box flexDirection="row" justifyContent="space-between" alignItems="center">
+            {back('All epics', { open: '', pages: {} })}
+            {opened && (
+              <Button
+                key="epic-details"
+                plain
+                onPress={() => patchUi({ selected: opened.id })}
+              >
+                Epic details
+              </Button>
+            )}
+          </Box>
+          {p && p.total > 0 && bar(Math.round((p.done / p.total) * 100))}
+          {taskCard(s.open, opened?.title ?? 'Other tasks', list, fit(body - 13, 4))}
+          {list.length === 0 && <Text dimColor>Nothing open here: every task is completed.</Text>}
+        </Box>
+      )
+    }
+
+    const filters = (
+      <Box flexDirection="column" gap="sm">
         <Input
           key="q"
-          placeholder="Search title, description, label, link…"
+          placeholder="Search tasks, labels, links…"
           value={s.query}
-          onInput={v => patchUi({ query: v })}
-          onSubmit={() => undefined}
+          submitLabel="search"
+          onInput={v => patchUi({ query: v, pages: {} })}
+          onSubmit={v => patchUi({ query: v, pages: {} })}
         />
-        <Box flexDirection="row" flexWrap="wrap" gap={2}>
-          <Select
-            key="f-status"
-            label="Status"
-            value={s.status}
-            options={[
-              { value: 'all', label: 'All' },
-              ...STATUSES.map(v => ({ value: v, label: STATUS_TEXT[v] })),
-            ]}
-            onSelect={v => patchUi({ status: v })}
-          />
+        <Box flexDirection="row" flexWrap="wrap" alignItems="center" gap="sm">
+          {STATUSES.filter(v => c[v] > 0 || s.status === v).map(v => (
+            <Button
+              key={`stage:${v}`}
+              plain
+              label={`${STATUS_TEXT[v]} ${c[v]}`}
+              onPress={() => patchUi({ status: s.status === v ? 'all' : v, pages: {} })}
+            >
+              {badge(`${STATUS_TEXT[v]} ${c[v]}`, STAGE[v].fill, STAGE[v].ink, s.status === v)}
+            </Button>
+          ))}
           <Select
             key="f-label"
             label="Label"
@@ -501,37 +787,103 @@ export const register: Register = on => {
               { value: 'all', label: 'All' },
               ...d.labels.map(l => ({ value: l.name, label: l.name })),
             ]}
-            onSelect={v => patchUi({ label: v })}
+            onSelect={v => patchUi({ label: v, pages: {} })}
           />
           {filtering && (
             <Button
               key="clear"
               plain
-              onPress={() => patchUi({ query: '', status: 'all', label: 'all' })}
+              onPress={() => goTo({ query: '', status: 'all', label: 'all' })}
             >
               Clear filters
             </Button>
           )}
         </Box>
-        <Box flexDirection="column" gap={1} overflowY="scroll">
-          {rows.length === 0 && (
-            <Text dimColor>
-              {d.tasks.length === 0
-                ? 'No tasks yet. They appear here when the AI records a plan.'
-                : 'No matching tasks.'}
-            </Text>
+      </Box>
+    )
+
+    if (filtering) {
+      const found = foundTasks(d, s)
+      return (
+        <Box flexDirection="column" gap="sm">
+          {summary}
+          {filters}
+          {found.length === 0 ? (
+            <Text dimColor>No matching tasks.</Text>
+          ) : (
+            taskCard('found', s.status === 'completed' ? 'Completed' : 'Results', found, fit(body - 15, 4))
           )}
-          {rows.map(r => {
-            const expanded = filtering || !s.collapsed.includes(r.task.id)
-            return (
-              <Box key={`g:${r.task.id}`} flexDirection="column">
-                {line(r.task, false, r.hasChildren ? r.children.length || 1 : 0, expanded)}
-                {expanded && r.children.map(k => line(k, true, 0, false))}
-              </Box>
-            )
-          })}
-          {selected && detail(selected)}
         </Box>
+      )
+    }
+
+    // The front page: Recent, then the epics, sharing the rows there are.
+    const parents = new Set(d.tasks.map(t => t.parentId))
+    const loose = d.tasks.filter(
+      t => t.parentId === undefined && !parents.has(t.id) && t.status !== 'cancelled',
+    )
+    const looseDone = loose.filter(t => t.status === 'completed').length
+    const entries = [
+      ...epics.map(r => {
+        const p = progress(d, r.task.id)
+        return { id: r.task.id, title: r.task.title, done: p.done, total: p.total }
+      }),
+      ...(singles.length > 0
+        ? [{ id: OTHER, title: 'Other tasks', done: looseDone, total: loose.length }]
+        : []),
+    ]
+    const free = fit(body - 17, 6)
+    const epicLines = Math.min(entries.length, Math.max(3, Math.floor(free * 0.4)))
+    const recentLines = Math.min(RECENT_MOST, Math.max(3, free - epicLines))
+    const list = paged('epics', entries, Math.max(1, epicLines))
+    return (
+      <Box flexDirection="column" gap="sm">
+        {summary}
+        {filters}
+        {recent.length > 0 && taskCard(RECENT, 'Recent', recent, recentLines)}
+        {entries.length > 0 &&
+          card(
+            'epics',
+            'Epics',
+            null,
+            list.shown.map(x => entry(x.id, x.title, x.done, x.total)),
+            list.pager,
+          )}
+        {entries.length === 0 && (
+          <Text dimColor>
+            {d.tasks.length === 0
+              ? 'No tasks yet. They appear here when the AI records a plan.'
+              : 'Nothing open: every task is completed.'}
+          </Text>
+        )}
+      </Box>
+    )
+  })
+
+  // One quiet row above the prompt: what is being worked on, and the way in.
+  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    const d = await read($, dataAtom)
+    if (e.props.hasSurvey || d.tasks.length === 0) return next(e)
+    const { Box, Text, Button } = $.ui.resolve(e)
+    const c = counts(d)
+    const epics = new Set(d.tasks.map(t => t.parentId))
+    const current = d.tasks
+      .filter(t => t.status === 'in_progress' && !epics.has(t.id))
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0]
+    return (
+      <Box flexDirection="row" alignItems="center" gap={1}>
+        <Button
+          key="open-board"
+          onPress={() => void $.ui.open({ id: PANE, title: 'Tasks' })}
+        >
+          {`Tasks ${c.completed}/${d.tasks.length - c.cancelled}`}
+        </Button>
+        {c.blocked > 0 && <Text color="error">{c.blocked} blocked</Text>}
+        {current && (
+          <Text dimColor wrap="truncate-end">
+            {current.title}
+          </Text>
+        )}
       </Box>
     )
   })

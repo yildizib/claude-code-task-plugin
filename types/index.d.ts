@@ -27,6 +27,10 @@ export type Task = {
   history: HistoryEntry[]
   createdAt: string
   updatedAt: string
+  /** When it first went in progress. */
+  startedAt?: string
+  /** When it was completed; absent again once it is reopened. */
+  completedAt?: string
 }
 
 export type LabelDef = { name: string; color: string }
@@ -39,10 +43,12 @@ export type UiState = {
   status: string
   /** 'all' or a label name. */
   label: string
-  /** Task id shown in the detail panel, '' for none. */
+  /** Id of the task whose details fill the pane, '' for none. */
   selected: string
-  /** Ids of collapsed epics. */
-  collapsed: string[]
+  /** The list that fills the pane: an epic's id, 'other', or '' for the front page. */
+  open: string
+  /** The page each list is on, from 0. */
+  pages: Record<string, number>
 }
 
 declare module 'claude-code' {

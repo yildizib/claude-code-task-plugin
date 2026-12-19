@@ -11,10 +11,19 @@ No account, no server, no GitHub connection needed. Tasks are a plain JSON file 
 - **A live task pane** beside the chat, updated as the AI works.
 - **Two levels:** an epic (a top-level task with subtasks) and its subtasks, with a `done/total` progress count.
 - **Statuses:** Created, In progress, Blocked, Completed, Cancelled, each with its own color.
+- **Dates:** created, started, updated and completed times are kept. The list shows more date columns as the pane gets wider; the details always show them all.
 - **Labels:** several per task, each label has its own color. Labels are separate from the epic a task belongs to.
 - **Search and filters:** search title, description, labels and links; filter by status or label.
 - **Task details:** description, note (for example why it is blocked), links to issues and pull requests, and a short history of who changed what (AI or you).
 - **A skill** (`task-tracking`) that tells the AI when to create tasks, when to update them and how to attach issue and PR links from `gh`.
+
+## Install from GitHub
+
+```bash
+claude plugin install task-tracker --marketplace yildizib/claude-code-task-plugin
+```
+
+In a session, the same is `/plugin install task-tracker --marketplace yildizib/claude-code-task-plugin`.
 
 ## Install locally
 
@@ -58,17 +67,18 @@ Answer `y` to "Add marketplace?" and pick the **user** scope to have it in every
 
 ## Use it
 
-1. Open the pane with `/board` (it also opens by itself when the project already has tasks, or when the AI creates the first ones).
+1. Open the pane with the **Tasks** button above the prompt, or with `/board` (it also opens by itself when the project already has tasks, or when the AI creates the first ones).
 2. Ask Claude to plan something. The plan becomes an epic with subtasks.
 3. As the AI works, statuses change from Created to In progress to Completed. If it gets stuck it marks the task Blocked and writes why in the note.
-4. Click a row to open its details. Click the arrow on an epic to fold it. Change a task's status yourself with the Status selector in its details.
-5. Search or filter at the top; **Clear filters** resets them.
+4. Click a task to open its details, or an epic to see its subtasks; each fills the pane, with a button to go back. Long lists turn in pages instead of scrolling. Change a task's status yourself with the Stage selector in its details, or click the circle at the start of a row to complete or reopen it.
+5. **Recent** at the top holds the last 10 tasks whose status changed. Completed tasks are hidden; **Show completed** lists only those, latest first, and **Show open tasks** goes back.
+6. Search or filter at the top; **Clear filters** resets them.
 
 To attach links, tell the AI "link the PR to this task". It reads the URL from `gh` (for example `gh pr view --json url,title`) and never guesses one.
 
 ## Where the data lives
 
-`.claude/tasks.json` in the project you are working in. It is readable JSON: commit it to share the board with your team, or add it to `.gitignore` to keep it private. If you edit it by hand, press **Refresh** in the pane.
+Tasks are kept per project, in `.claude/tasks.json` under the project's root, so each project has its own board. It is readable JSON: commit it to share the board with your team, or add it to `.gitignore` to keep it private. If you edit it by hand, press **Refresh** in the pane.
 
 ## For the AI: tools
 
@@ -91,7 +101,7 @@ To attach links, tell the AI "link the PR to this task". It reads the URL from `
 claude plugin validate .
 ```
 
-The code is in `hooks/` (`model.ts` holds the task logic, `register.tsx` the tools and the pane) and the skill in `skills/task-tracking/`.
+The code is in `hooks/` (`model.ts` holds the task logic, `register.tsx` the tools and the pane, `look.ts` the colors, pills and dates) and the skill in `skills/task-tracking/`.
 
 ---
 
@@ -106,12 +116,21 @@ Hesap, sunucu ya da GitHub bağlantısı gerekmez. Görevler projendeki düz bir
 ## Neler sunuyor
 
 - **Canlı görev paneli:** AI çalıştıkça güncellenir.
+- **Tarihler:** oluşturulma, başlama, güncellenme ve tamamlanma zamanları tutulur. Panel genişledikçe listede daha çok tarih sütunu görünür; detayda hepsi her zaman vardır.
 - **İki seviye:** epic (alt görevi olan üst seviye görev) ve alt görevleri; `biten/toplam` ilerleme sayacı.
 - **Durumlar:** Created (oluşturuldu), In progress (işlemde), Blocked (engelli), Completed (tamamlandı), Cancelled (iptal). Her birinin rengi ayrı.
 - **Etiketler:** bir göreve birden fazla etiket verilebilir, her etiketin kendi rengi vardır. Etiketler, görevin ait olduğu epic'ten ayrıdır.
 - **Arama ve filtre:** başlık, açıklama, etiket ve bağlantılarda arama; duruma veya etikete göre filtre.
 - **Görev detayı:** açıklama, not (örneğin neden engelli olduğu), issue ve PR bağlantıları ve kimin (AI mı sen mi) neyi değiştirdiğini gösteren kısa geçmiş.
 - **Bir skill** (`task-tracking`): AI'a görevleri ne zaman açacağını, ne zaman güncelleyeceğini ve `gh` çıktısından issue/PR linklerini nasıl ekleyeceğini anlatır.
+
+## GitHub'dan kurulum
+
+```bash
+claude plugin install task-tracker --marketplace yildizib/claude-code-task-plugin
+```
+
+Oturum içinde aynısı: `/plugin install task-tracker --marketplace yildizib/claude-code-task-plugin`.
 
 ## Yerelde kurulum
 
@@ -155,17 +174,18 @@ Masaüstü uygulamasında (`/plugin` çalışmaz): prompt kutusunun yanındaki *
 
 ## Kullanım
 
-1. Paneli `/board` ile aç (projede zaten görev varsa ya da AI ilk görevleri oluşturunca kendiliğinden açılır).
+1. Paneli mesaj kutusunun üstündeki **Tasks** düğmesiyle veya `/board` ile aç (projede zaten görev varsa ya da AI ilk görevleri oluşturunca kendiliğinden açılır).
 2. Claude'dan bir şey planlamasını iste. Plan, alt görevli bir epic'e dönüşür.
 3. AI çalışırken durumlar Created'dan In progress'e, oradan Completed'a geçer. Takılırsa görevi Blocked yapar ve nedenini nota yazar.
-4. Detayı için bir satıra tıkla. Epic'i katlamak için okuna tıkla. Görevin durumunu detay panelindeki Status seçicisiyle kendin de değiştirebilirsin.
-5. Üstten ara veya filtrele; **Clear filters** filtreleri sıfırlar.
+4. Detayı için bir göreve, alt görevleri için bir epic'e tıkla; ikisi de paneli kaplar, geri dönmek için düğmesi vardır. Uzun listeler kaydırılmaz, sayfa sayfa gezilir. Görevin durumunu detaydaki Stage seçicisiyle kendin de değiştirebilirsin; satır başındaki daire görevi tamamlar ya da yeniden açar.
+5. En üstteki **Recent**, durumu en son değişen 10 görevi gösterir. Tamamlananlar gizlidir; **Show completed** yalnızca onları, en yenisi üstte olacak şekilde listeler; **Show open tasks** geri döner.
+6. Üstten ara veya filtrele; **Clear filters** filtreleri sıfırlar.
 
 Bağlantı eklemek için AI'a "PR'ı bu göreve bağla" de. URL'yi `gh`'den okur (örneğin `gh pr view --json url,title`), asla tahmin etmez.
 
 ## Veri nerede duruyor
 
-Üzerinde çalıştığın projedeki `.claude/tasks.json` dosyasında. Okunabilir bir JSON'dur: panoyu ekiple paylaşmak için commit'le, gizli tutmak için `.gitignore`'a ekle. Elle düzenlersen panelde **Refresh**'e bas.
+Görevler proje bazında tutulur: her projenin kök klasöründeki `.claude/tasks.json` dosyasında, yani her projenin kendi panosu vardır. Okunabilir bir JSON'dur: panoyu ekiple paylaşmak için commit'le, gizli tutmak için `.gitignore`'a ekle. Elle düzenlersen panelde **Refresh**'e bas.
 
 ## AI için araçlar
 
@@ -188,4 +208,4 @@ Bağlantı eklemek için AI'a "PR'ı bu göreve bağla" de. URL'yi `gh`'den okur
 claude plugin validate .
 ```
 
-Kod `hooks/` altındadır (`model.ts` görev mantığını, `register.tsx` araçları ve paneli içerir), skill ise `skills/task-tracking/` altındadır.
+Kod `hooks/` altındadır (`model.ts` görev mantığını, `register.tsx` araçları ve paneli, `look.ts` renkleri, rozetleri ve tarihleri içerir), skill ise `skills/task-tracking/` altındadır.
